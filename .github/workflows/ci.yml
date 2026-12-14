@@ -4,48 +4,95 @@ on:
   push:
     branches:
       - master
+      - 8.x
   pull_request:
   workflow_dispatch:
 
-env:
-  NODE_VERSION: 22
-  JAVA_VERSION: 21
-
 jobs:
-  build:
-    name: Build
-    runs-on: macos-15
+  package:
+    runs-on: xcode-27
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Set up Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v5
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: brew install swiftlint
+      - run: npm run lint
+      - run: npm run verify:ios
+      - run: xcodebuild -scheme CapacitorCommunityVolumeButtons -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' test
+      - run: npm run verify:web
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
         with:
-          distribution: 'zulu'
-          java-version: ${{ env.JAVA_VERSION }}
-      - name: Install dependencies
-        run: npm ci
-      - name: Build iOS
-        run: npm run verify:ios
-      - name: Build Android
-        run: npm run verify:android
-      - name: Build Web
-        run: npm run verify:web
-  lint:
-    name: Lint
-    runs-on: macos-15
+          name: volume-buttons-package
+          path: '*.tgz'
+          if-no-files-found: error
+
+  android:
+    needs: package
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Install dependencies
-        run: npm ci
-      - name: Run Lint script
-        run: npm run lint
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: 21
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
+      - run: npm ci
+      - run: npm run verify:android
+      - uses: actions/download-artifact@v5
+        with:
+          name: volume-buttons-package
+          path: ${{ runner.temp }}/package
+      - name: Install and sync the packed plugin
+        working-directory: example-app
+        run: |
+          npm ci
+          npm install --no-save "$RUNNER_TEMP"/package/*.tgz
+          npm run build
+          npx cap sync android
+      - name: Build debug and minified release
+        working-directory: example-app/android
+        run: ./gradlew assembleDebug assembleRelease
+
+  ios:
+    needs: package
+    runs-on: xcode-27
+    strategy:
+      matrix:
+        integration: [CocoaPods, SPM]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/download-artifact@v5
+        with:
+          name: volume-buttons-package
+          path: ${{ runner.temp }}/package
+      - name: Install the packed plugin
+        working-directory: example-app
+        run: |
+          npm ci
+          npm install --no-save "$RUNNER_TEMP"/package/*.tgz
+          npm run build
+      - name: Build with CocoaPods
+        if: matrix.integration == 'CocoaPods'
+        working-directory: example-app
+        run: |
+          npx cap sync ios
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Build with SwiftPM
+        if: matrix.integration == 'SPM'
+        working-directory: example-app
+        run: |
+          mv ios "$RUNNER_TEMP/ios-cocoapods"
+          npx cap add ios --packagemanager SPM
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

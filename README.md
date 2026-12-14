@@ -45,12 +45,11 @@ This plugin contains code derived from or inspired by https://github.com/CipherB
 - keep receiving events after the application sent to and returns from the background
 - supports Android and iOS platforms
 
-**NOTE**: The plugin version 8.x is compatible with Capacitor 8
-
 ## Plugin versions
 
 | Capacitor version | Plugin version |
 | ----------------- | -------------- |
+| 9.x               | 9.x            |
 | 8.x               | 8.x            |
 | 7.x               | 7.x            |
 | 6.x               | 6.x            |
@@ -58,13 +57,22 @@ This plugin contains code derived from or inspired by https://github.com/CipherB
 
 ## Supported Platforms
 
-- iOS
-- Android
+- iOS 16 or newer for plugin 9.x
+- Android API 26 or newer for plugin 9.x
 
 ## Installation
 
+For Capacitor 9, install the 9.x release.
+
 ```bash
-npm install @capacitor-community/volume-buttons
+npm install @capacitor-community/volume-buttons@^9
+npx cap sync
+```
+
+For Capacitor 8, install the 8.x release.
+
+```bash
+npm install @capacitor-community/volume-buttons@^8
 npx cap sync
 ```
 
@@ -104,7 +112,7 @@ Get the watch status of the volume buttons.
 watchVolume(options: VolumeButtonsOptions, callback: VolumeButtonsCallback) => Promise<CallbackID>
 ```
 
-Set up a watch for he hardware volume buttons changes
+Set up a watch for hardware volume button changes.
 
 | Param          | Type                                                                    |
 | -------------- | ----------------------------------------------------------------------- |
@@ -124,7 +132,7 @@ Set up a watch for he hardware volume buttons changes
 clearWatch() => Promise<void>
 ```
 
-Clear the existing watch
+Clear the existing watch and release its callback.
 
 **Since:** 1.0.0
 
@@ -146,7 +154,7 @@ Clear the existing watch
 | Prop                             | Type                 | Description                                                                                                                                                                                                                                                                                                                                                                                                   | Since |
 | -------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | **`disableSystemVolumeHandler`** | <code>boolean</code> | This parameter can be used to disable the system volume handler (iOS only). If this is true, when up or down volume button is tapped, the system volume will always be reset to either the initial volume (the volume which was current when the volume buttons are started to be tracked/listened) or to 0.05 if the initial volume is less then 0.05 or to 0.95 if the initial volume is greater then 0.95. | 1.0.0 |
-| **`suppressVolumeIndicator`**    | <code>boolean</code> | This parameter can be used to suppress/hide the system volume indicator (Android only, it is never shown on iOS already). If this is true, when up or down volume button is tapped, the system volume indicator will not be shown. The default value is false.                                                                                                                                                | 1.0.2 |
+| **`suppressVolumeIndicator`**    | <code>boolean</code> | This parameter can be used to suppress/hide the system volume indicator (Android only, it is never shown on iOS already). If this is true, when up or down volume button is tapped, the system volume indicator will not be shown. The default value is true.                                                                                                                                                 | 1.0.2 |
 
 
 #### VolumeButtonsResult

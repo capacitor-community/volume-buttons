@@ -6,7 +6,7 @@
 
 import Foundation
 import Capacitor
-import MediaPlayer
+import UIKit
 
 @objc(VolumeButtonsPlugin)
 public class VolumeButtonsPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -18,66 +18,54 @@ public class VolumeButtonsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "clearWatch", returnType: CAPPluginReturnPromise)
     ]
 
-    private var savedCallID: String?
-    private var volumeHandler: VolumeButtonsHandler!
+    private var activeWatch: CAPPluginCall?
+    private let volumeHandler = VolumeButtonsHandler()
 
     override public func load() {
-        volumeHandler = VolumeButtonsHandler()
+        volumeHandler.hostWindow = { [weak self] in
+            self?.bridge?.webView?.window ?? self?.bridge?.viewController?.viewIfLoaded?.window
+        }
     }
 
     @objc func isWatching(_ call: CAPPluginCall) {
-
-        guard volumeHandler != nil else {
-            call.reject("Volume handler has not been initialized yet")
-            return
+        DispatchQueue.main.async {
+            call.resolve(["value": self.volumeHandler.isStarted])
         }
-
-        call.resolve([
-            "value": volumeHandler.isStarted
-        ])
     }
 
     @objc func watchVolume(_ call: CAPPluginCall) {
-
-        guard !volumeHandler.isStarted else {
-            call.reject("Volume buttons has already been watched")
-            return
-        }
-
-        let disableSystemVolumeHandler = call.getBool("disableSystemVolumeHandler", false)
-
-        call.keepAlive = true
-        savedCallID = call.callbackId
-
-        volumeHandler.startHandler(disableSystemVolumeHandler)
-
-        let handlerBlock: VolumeButtonBlock = { direction in
-            if let id = self.savedCallID, let savedCall = self.bridge?.savedCall(withID: id) {
-                var jsObject = JSObject()
-                jsObject["direction"] = direction
-                savedCall.resolve(jsObject)
+        DispatchQueue.main.async {
+            guard !self.volumeHandler.isStarted else {
+                call.resolve(["watchError": "Volume buttons has already been watched"])
+                return
             }
-        }
-        volumeHandler.handlerBlock = handlerBlock
 
+            call.keepAlive = true
+            self.activeWatch = call
+            self.volumeHandler.handlerBlock = { [weak self] direction in
+                self?.activeWatch?.resolve(["direction": direction])
+            }
+
+            self.volumeHandler.startHandler(call.getBool("disableSystemVolumeHandler", false))
+        }
     }
 
     @objc func clearWatch(_ call: CAPPluginCall) {
-
-        guard volumeHandler.isStarted else {
-            call.reject("Volume buttons has not been been watched")
-            return
-        }
-
-        if let id = savedCallID {
-            volumeHandler.stopHandler()
-            if let savedCall = bridge?.savedCall(withID: id) {
-                bridge?.releaseCall(savedCall)
+        DispatchQueue.main.async {
+            guard self.volumeHandler.isStarted else {
+                call.reject("Volume buttons has not been watched")
+                return
             }
-            savedCallID = nil
+
+            self.volumeHandler.stopHandler()
+            self.volumeHandler.handlerBlock = nil
+            if let watch = self.activeWatch {
+                self.activeWatch = nil
+                watch.keepAlive = false
+                watch.resolve()
+                self.bridge?.releaseCall(watch)
+            }
             call.resolve()
         }
-
     }
-
 }

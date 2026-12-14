@@ -30,6 +30,7 @@ import Foundation
 import MediaPlayer
 import AVFoundation
 import AVFAudio
+import UIKit
 
 public typealias VolumeButtonBlock = (_ direction: String) -> Void
 
@@ -38,15 +39,20 @@ public class VolumeButtonsHandler: NSObject {
     private var initialVolume: CGFloat = 0.0
     private var session: AVAudioSession?
     private var volumeView: MPVolumeView?
+    private var watchGeneration = 0
+    var hostWindow: () -> UIWindow? = {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .keyWindow
+    }
 
-    private var appIsActive = false
+    private var activatedAt: TimeInterval?
+    private var scheduledReset: DispatchWorkItem?
+    private var pendingReset: (target: Float, startedAt: TimeInterval)?
 
     private var disableSystemVolumeHandler = false
-    private var isAdjustingVolume = false
     private var exactJumpsOnly: Bool = false
-
-    private var sessionOptions: AVAudioSession.CategoryOptions?
-    private var sessionCategory: String = ""
 
     private var observation: NSKeyValueObservation?
     private let tag = "VolumeButtonHandler"
@@ -58,59 +64,46 @@ public class VolumeButtonsHandler: NSObject {
     public var currentVolume: Float = 0.0
     public var isStarted = false
 
-    override public init() {
-        appIsActive = true
-        sessionCategory = AVAudioSession.Category.playback.rawValue
-        sessionOptions = AVAudioSession.CategoryOptions.mixWithOthers
-
-        super.init()
-
-        DispatchQueue.main.async { [weak self] in
-            let view = MPVolumeView(
-                frame: CGRect(
-                    x: CGFloat.infinity,
-                    y: CGFloat.infinity,
-                    width: 0,
-                    height: 0
-                )
-            )
-            self?.volumeView = view
-
-            if let window = UIApplication.shared.windows.first {
-                window.insertSubview(view, at: 0)
-            }
-
-            view.isHidden = true
+    private func attachVolumeView(to window: UIWindow) {
+        let view = volumeView ?? MPVolumeView(frame: CGRect(x: 0, y: -100, width: 0, height: 0))
+        volumeView = view
+        view.isHidden = !disableSystemVolumeHandler
+        if view.superview !== window {
+            window.insertSubview(view, at: 0)
         }
-        exactJumpsOnly = false
     }
 
     deinit {
         stopHandler()
-
-        if let volumeView = volumeView {
-            DispatchQueue.main.async {
-                volumeView.removeFromSuperview()
-            }
-        }
     }
 
     public func startHandler(_ disableSystemVolumeHandler: Bool) {
-        self.setupSession()
-        DispatchQueue.main.async { [weak self] in
-            self?.volumeView?.isHidden = false
-        }
+        guard !isStarted else { return }
         self.disableSystemVolumeHandler = disableSystemVolumeHandler
+        if let window = hostWindow(), window.windowScene?.activationState == .foregroundActive {
+            activatedAt = ProcessInfo.processInfo.systemUptime
+            attachVolumeView(to: window)
+        }
+        setupSession()
     }
 
     public func stopHandler() {
         guard isStarted else { return }
         isStarted = false
-        DispatchQueue.main.async { [weak self] in
-            self?.volumeView?.isHidden = false
+        watchGeneration += 1
+        suspendWatch()
+        observation = nil
+        if let volumeView = volumeView {
+            DispatchQueue.main.async {
+                volumeView.removeFromSuperview()
+            }
+            self.volumeView = nil
         }
-        self.observation = nil
-        NotificationCenter.default.removeObserver(self)
+        let notifications = NotificationCenter.default
+        notifications.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+        notifications.removeObserver(self, name: UIScene.willDeactivateNotification, object: nil)
+        notifications.removeObserver(self, name: UIScene.didActivateNotification, object: nil)
+        notifications.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: nil)
     }
 
     @objc func setupSession() {
@@ -119,75 +112,89 @@ public class VolumeButtonsHandler: NSObject {
         self.session = AVAudioSession.sharedInstance()
         setInitialVolume()
         do {
-            try session?.setCategory(AVAudioSession.Category(rawValue: sessionCategory), options: sessionOptions!)
+            try session?.setCategory(.playback, options: .mixWithOthers)
             try session?.setActive(true)
         } catch {
             print("Error setupSession: \(error)")
         }
 
-        observation = session?.observe(\.outputVolume, options: [.new, .old, .initial]) { [weak self] _, change in
-            guard let newVolume = change.newValue,
-                  let oldVolume = change.oldValue,
-                  let self = self else {
+        let generation = watchGeneration
+        observation = session?.observe(\.outputVolume, options: [.new, .old]) { [weak self] _, change in
+            guard let newVolume = change.newValue, let oldVolume = change.oldValue else { return }
+            let observedAt = ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async {
+                guard let self = self, self.watchGeneration == generation else { return }
+                self.handleVolumeChange(from: oldVolume, to: newVolume, observedAt: observedAt)
+            }
+        }
+
+        let notifications = NotificationCenter.default
+        notifications.addObserver(
+            self, selector: #selector(audioSessionInterrupted(notification:)),
+            name: AVAudioSession.interruptionNotification, object: nil
+        )
+        notifications.addObserver(
+            self, selector: #selector(sceneDidChangeActive(notification:)),
+            name: UIScene.willDeactivateNotification, object: nil
+        )
+        notifications.addObserver(
+            self, selector: #selector(sceneDidChangeActive(notification:)),
+            name: UIScene.didActivateNotification, object: nil
+        )
+        notifications.addObserver(
+            self, selector: #selector(windowDidBecomeKey(notification:)),
+            name: UIWindow.didBecomeKeyNotification, object: nil
+        )
+    }
+
+    private func handleVolumeChange(from oldVolume: Float, to newVolume: Float, observedAt: TimeInterval) {
+        guard let activatedAt = activatedAt, observedAt >= activatedAt, oldVolume != newVolume else { return }
+
+        if let reset = pendingReset {
+            // The slider changes the observed volume too. Ignore only the immediate change toward its target.
+            pendingReset = nil
+            if observedAt >= reset.startedAt, observedAt - reset.startedAt < 0.25,
+               abs(newVolume - reset.target) < abs(oldVolume - reset.target) {
                 return
             }
+        }
 
-            if !appIsActive {
-                // NOTE: Probably control center, skip blocks
-                debugPrint("app not active, skip")
-                return
-            }
+        let difference = abs(newVolume - oldVolume)
 
-            let difference = abs(newVolume - oldVolume)
+        debugPrint("\(tag) Old Vol:%f New Vol:%f Difference = %f", oldVolume, newVolume, difference)
 
-            if isAdjustingVolume {
-                isAdjustingVolume = false
-                return
-            }
+        if exactJumpsOnly && difference < 0.062 && (newVolume == 1.0 || newVolume == 0.0) {
+            debugPrint("\(tag) Using a non-standard Jump of %f (%f-%f) which is less than the .0625 because a press of the volume button resulted in hitting min or max volume", difference, oldVolume, newVolume)
+        } else if exactJumpsOnly && (difference > 0.063 || difference < 0.062) {
+            debugPrint("\(tag) Ignoring non-standard Jump of %f (%f-%f), which is not the .0625 a press of the actually volume button would have resulted in.", difference, oldVolume, newVolume)
+            setInitialVolume()
+            return
+        }
 
-            debugPrint("\(tag) Old Vol:%f New Vol:%f Difference = %f", oldVolume, newVolume, difference)
+        var direction: String
+        if newVolume == 1.0 || newVolume > oldVolume {
+            direction = "up"
+        } else {
+            direction = "down"
+        }
+        currentVolume = newVolume
 
-            if exactJumpsOnly && difference < 0.062 && (newVolume == 1.0 || newVolume == 0.0) {
-                debugPrint("\(tag) Using a non-standard Jump of %f (%f-%f) which is less than the .0625 because a press of the volume button resulted in hitting min or max volume", difference, oldVolume, newVolume)
-            } else if exactJumpsOnly && (difference > 0.063 || difference < 0.062) {
-                debugPrint("\(tag) Ignoring non-standard Jump of %f (%f-%f), which is not the .0625 a press of the actually volume button would have resulted in.", difference, oldVolume, newVolume)
-                setInitialVolume()
-                return
-            }
-
-            var direction: String
-            if newVolume == 1.0 || newVolume > oldVolume {
-                direction = "up"
-            } else {
-                direction = "down"
-            }
-            currentVolume = newVolume
-
-            if !disableSystemVolumeHandler {
-                // NOTE: Don't reset volume if default handling is enabled
-                handlerBlock?(direction)
-                return
-            }
-
-            // NOTE: Reset volume
-            setSystemVolume(initialVolume)
+        if !disableSystemVolumeHandler {
+            // NOTE: Don't reset volume if default handling is enabled
             handlerBlock?(direction)
+            return
         }
 
-        NotificationCenter.default.addObserver(self, selector: #selector(audioSessionInterruped(notification:)), name: AVAudioSession.interruptionNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidChangeActive(notification:)), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidChangeActive(notification:)), name: UIApplication.didBecomeActiveNotification, object: nil)
-
-        DispatchQueue.main.async { [weak self] in
-            self?.volumeView?.isHidden = !(self?.disableSystemVolumeHandler ?? false)
-        }
+        // NOTE: Reset volume
+        setSystemVolume(initialVolume)
+        handlerBlock?(direction)
     }
 
     func useExactJumpsOnly(enabled: Bool) {
         exactJumpsOnly = enabled
     }
 
-    @objc func audioSessionInterruped(notification: NSNotification) {
+    @objc func audioSessionInterrupted(notification: NSNotification) {
         guard let interruptionDict = notification.userInfo,
               let interruptionType = interruptionDict[AVAudioSessionInterruptionTypeKey] as? UInt else {
             return
@@ -211,35 +218,56 @@ public class VolumeButtonsHandler: NSObject {
         guard let session = session else { return }
         initialVolume = CGFloat(session.outputVolume)
 
-        if initialVolume > VolumeButtonsHandler.maxVolume {
+        if disableSystemVolumeHandler, initialVolume > VolumeButtonsHandler.maxVolume {
             initialVolume = VolumeButtonsHandler.maxVolume
             setSystemVolume(initialVolume)
-        } else if initialVolume < VolumeButtonsHandler.minVolume {
+        } else if disableSystemVolumeHandler, initialVolume < VolumeButtonsHandler.minVolume {
             initialVolume = VolumeButtonsHandler.minVolume
             setSystemVolume(initialVolume)
         }
         currentVolume = Float(initialVolume)
     }
 
-    @objc func applicationDidChangeActive(notification: NSNotification) {
-        self.appIsActive = notification.name.rawValue == UIApplication.didBecomeActiveNotification.rawValue
+    @objc func sceneDidChangeActive(notification: Notification) {
+        guard isStarted, let scene = notification.object as? UIWindowScene else { return }
 
-        if appIsActive, isStarted {
-            // NOTE: There is no guarantee that a begin interruption will have an end interruption
-            // so, when the app returns from the background to foreground the audioSessionInterruped method might not be invoked
-            // The below is a workaround to restart the session
-            if let session = self.session {
-                let isPlaying = session.isOtherAudioPlaying
-                if !isPlaying {
-                    do {
-                        try session.setActive(true)
-                    } catch {
-                        print("Error: \(error)")
-                    }
-                }
+        let window = hostWindow()
+        if notification.name == UIScene.willDeactivateNotification {
+            if window?.windowScene === scene || volumeView?.window?.windowScene === scene {
+                suspendWatch()
             }
-            setInitialVolume()
+        } else if let window = window, window.windowScene === scene {
+            resumeWatch(in: window)
         }
+    }
+
+    @objc private func windowDidBecomeKey(notification: Notification) {
+        guard isStarted, let window = notification.object as? UIWindow, hostWindow() === window else { return }
+        resumeWatch(in: window)
+    }
+
+    private func suspendWatch() {
+        activatedAt = nil
+        scheduledReset?.cancel()
+        scheduledReset = nil
+        pendingReset = nil
+    }
+
+    private func resumeWatch(in window: UIWindow) {
+        guard window.windowScene?.activationState == .foregroundActive else { return }
+        attachVolumeView(to: window)
+        guard activatedAt == nil else { return }
+
+        activatedAt = ProcessInfo.processInfo.systemUptime
+        // Some audio interruptions end without a matching interruption notification.
+        if let session = session, !session.isOtherAudioPlaying {
+            do {
+                try session.setActive(true)
+            } catch {
+                print("Error restarting volume button session: \(error)")
+            }
+        }
+        setInitialVolume()
     }
 
     public static func volumeButtonHandler(handlerBlock: VolumeButtonBlock?) -> VolumeButtonsHandler {
@@ -249,12 +277,21 @@ public class VolumeButtonsHandler: NSObject {
     }
 
     func setSystemVolume(_ volume: CGFloat) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            if let volumeView = self.volumeView, let volumeSlider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-                self.isAdjustingVolume = true
-                volumeSlider.value = Float(volume)
-            }
+        guard let activatedAt = activatedAt else { return }
+        scheduledReset?.cancel()
+
+        let generation = watchGeneration
+        let target = Float(volume)
+        let reset = DispatchWorkItem { [weak self] in
+            guard let self = self, self.watchGeneration == generation, self.activatedAt == activatedAt,
+                  let volumeView = self.volumeView, volumeView.window != nil,
+                  let volumeSlider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider,
+                  self.session?.outputVolume != target, volumeSlider.value != target else { return }
+            self.pendingReset = (target: target, startedAt: ProcessInfo.processInfo.systemUptime)
+            volumeSlider.value = target
         }
+        scheduledReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: reset)
     }
 
 }

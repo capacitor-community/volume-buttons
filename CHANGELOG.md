@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v9.0.0
+
+- Support Capacitor 9 on Android API 26+ and iOS 16+.
+- Attach the iOS volume view to the Capacitor window and reattach it when its scene becomes active.
+- Update the example app to exercise Android R8 and iOS CocoaPods builds with Capacitor 9.
+
 ## [v8.0.1](https://github.com/capacitor-community/volume-buttons/compare/v8.0.0...v8.0.1) (2026-07-24)
 
 ### Bugfix

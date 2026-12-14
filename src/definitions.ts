@@ -14,7 +14,7 @@ export interface VolumeButtonsOptions {
   /**
    * This parameter can be used to suppress/hide the system volume indicator (Android only, it is never shown on iOS already).
    * If this is true, when up or down volume button is tapped, the system volume indicator will not be shown.
-   * The default value is false.
+   * The default value is true.
    *
    * @since 1.0.2
    */
@@ -50,14 +50,14 @@ export interface VolumeButtonsPlugin {
   isWatching(): Promise<GetIsWatchingResult>;
 
   /**
-   * Set up a watch for he hardware volume buttons changes
+   * Set up a watch for hardware volume button changes.
    *
    * @since 1.0.0
    */
   watchVolume(options: VolumeButtonsOptions, callback: VolumeButtonsCallback): Promise<CallbackID>;
 
   /**
-   * Clear the existing watch
+   * Clear the existing watch and release its callback.
    *
    * @since 1.0.0
    */

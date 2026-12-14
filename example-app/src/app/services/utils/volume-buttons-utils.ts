@@ -10,7 +10,7 @@ import { VolumeButtons, VolumeButtonsOptions, VolumeButtonsCallback, VolumeButto
 })
 export class VolumeButtonsUtils implements OnDestroy {
 
-    public readonly volumeUpButtonEvents = new Subject<void>();
+    public readonly volumeButtonEvents = new Subject<VolumeButtonsResult["direction"]>();
 
     constructor(
         private platform: Platform
@@ -21,26 +21,26 @@ export class VolumeButtonsUtils implements OnDestroy {
      *
      * @returns {Promise<void>}
      */
-    public async checkAndClearVolumeUpButtonsWatched(): Promise<void> {
-        const isVolumeUpButtonsWatched = await this.isVolumeUpButtonsWatched();
-        if (isVolumeUpButtonsWatched === true) {
+    public async checkAndClearVolumeButtonsWatched(): Promise<void> {
+        const isVolumeButtonsWatched = await this.isVolumeButtonsWatched();
+        if (isVolumeButtonsWatched === true) {
             await this.clearWatch();
         }
     }
 
-    public async isVolumeUpButtonsWatched(): Promise<boolean | undefined> {
+    public async isVolumeButtonsWatched(): Promise<boolean | undefined> {
 
         try {
-            const { value: isVolumeUpButtonsWatched } = await VolumeButtons.isWatching();
-            return isVolumeUpButtonsWatched;
+            const { value: isVolumeButtonsWatched } = await VolumeButtons.isWatching();
+            return isVolumeButtonsWatched;
         } catch (error) {
-            console.error('[VolumeButtonsUtils] isVolumeUpButtonsWatched - failed to check if the hardware volume buttons are watched', error);
+            console.error('[VolumeButtonsUtils] isVolumeButtonsWatched - failed to check if the hardware volume buttons are watched', error);
         }
         return false;
 
     }
 
-    public async watchVolumeUpButton(): Promise<void> {
+    public async watchVolumeButtons(): Promise<void> {
 
         const options: VolumeButtonsOptions = {};
         const callback: VolumeButtonsCallback = (result: VolumeButtonsResult, err?: any) => {
@@ -48,8 +48,8 @@ export class VolumeButtonsUtils implements OnDestroy {
                 console.error('[VolumeButtonsUtils] watchVolume - error returned in the callback', err);
                 return;
             }
-            if (result?.direction === 'up') {
-                this.volumeUpButtonEvents.next();
+            if (result?.direction === 'up' || result?.direction === 'down') {
+                this.volumeButtonEvents.next(result.direction);
             }
         };
         if (this.platform.is('ios')) {
@@ -75,7 +75,7 @@ export class VolumeButtonsUtils implements OnDestroy {
 
     // eslint-disable-next-line @angular-eslint/no-empty-lifecycle-method
     public async ngOnDestroy(): Promise<void> {
-        await this.checkAndClearVolumeUpButtonsWatched();
+        await this.checkAndClearVolumeButtonsWatched();
     }
 
 }

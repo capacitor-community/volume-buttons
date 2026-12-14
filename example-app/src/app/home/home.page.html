@@ -18,8 +18,10 @@
       <ion-button expand="block" color="primary" (click)="watchVolumeButtonsPressed()">Watch Volume Buttons</ion-button>
       <ion-button expand="block" color="secondary" (click)="unwatchVolumeButtonsPressed()">UnWatch Volume
         Buttons</ion-button>
-      <ion-button expand="block" color="tertiary" (click)="isVolumeButtonsWatched()">Is Volume Buttons
-        Watched?</ion-button>
+      <ion-button expand="block" color="tertiary" (click)="refreshWatchStatus()">Check Watch Status</ion-button>
+      <p>Watching {{ watching ? 'yes' : 'no' }}</p>
+      <p>Volume up {{ presses().up }}</p>
+      <p>Volume down {{ presses().down }}</p>
     </ion-card-content>
   </ion-card>
 

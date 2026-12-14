@@ -1,10 +1,9 @@
-import { Component } from '@angular/core';
+import { Component, OnDestroy, signal } from '@angular/core';
 import {
   IonHeader, IonButton, IonToolbar, IonTitle, IonContent, IonCard, IonCardContent
 } from '@ionic/angular/standalone';
 
 import { Subscription } from 'rxjs';
-import { throttleTime } from 'rxjs/operators';
 
 // PROVIDERS
 import { VolumeButtonsUtils } from '../services/utils/volume-buttons-utils';
@@ -17,53 +16,38 @@ import { VolumeButtonsUtils } from '../services/utils/volume-buttons-utils';
     IonButton, IonHeader, IonToolbar, IonTitle, IonContent, IonCard, IonCardContent
   ]
 })
-export class HomePage {
+export class HomePage implements OnDestroy {
 
-  private volumeUpButtonsEventsSub: Subscription | null = null;
+  public readonly presses = signal({ up: 0, down: 0 });
+  public watching = false;
 
-  constructor(
-    private volumeButtonsUtils: VolumeButtonsUtils
-  ) { }
+  private readonly volumeButtonEventsSub: Subscription;
+
+  constructor(private volumeButtonsUtils: VolumeButtonsUtils) {
+    this.volumeButtonEventsSub = this.volumeButtonsUtils.volumeButtonEvents.subscribe(direction => {
+      this.presses.update(counts => ({
+        ...counts,
+        [direction]: counts[direction] + 1
+      }));
+    });
+  }
 
   public async watchVolumeButtonsPressed(): Promise<void> {
-    this.volumeUpButtonsEventsSub = this.volumeButtonsUtils.volumeUpButtonEvents
-      .pipe(
-        throttleTime(500)
-      )
-      .subscribe(() => {
-        const currentTimeFormatted = new Date().toLocaleTimeString();
-        alert(`Volume Button Pressed: ${currentTimeFormatted}`);
-      });
-
-    try {
-      await this.volumeButtonsUtils.watchVolumeUpButton();
-    } catch (error) {
-      console.error('[HomePage] watchVolumeButtonsPressed - failed to set up volume buttons watch', error);
-    }
+    await this.volumeButtonsUtils.watchVolumeButtons();
+    await this.refreshWatchStatus();
   }
+
   public async unwatchVolumeButtonsPressed(): Promise<void> {
-
-    try {
-      await this.volumeButtonsUtils.clearWatch();
-    } catch (error) {
-      console.error('[HomePage] unwatchVolumeButtonsPressed - failed to clear watch for the volume buttons', error);
-    }
-
-    if (this.volumeUpButtonsEventsSub?.closed === false) {
-      this.volumeUpButtonsEventsSub.unsubscribe();
-      this.volumeUpButtonsEventsSub = null;
-    }
-
-  }
-  public async isVolumeButtonsWatched(): Promise<void> {
-
-    try {
-      const isVolumeUpButtonsWatched = await this.volumeButtonsUtils.isVolumeUpButtonsWatched();
-      alert(`isVolumeUpButtonsWatched: ${isVolumeUpButtonsWatched}`);
-    } catch (error) {
-      console.error('[HomePage] isVolumeButtonsWatched - failed to check if the hardware volume buttons are watched', error);
-    }
-
+    await this.volumeButtonsUtils.clearWatch();
+    await this.refreshWatchStatus();
   }
 
+  public async refreshWatchStatus(): Promise<void> {
+    this.watching = await this.volumeButtonsUtils.isVolumeButtonsWatched() === true;
+  }
+
+  public ngOnDestroy(): void {
+    this.volumeButtonEventsSub.unsubscribe();
+    void this.volumeButtonsUtils.checkAndClearVolumeButtonsWatched();
+  }
 }
